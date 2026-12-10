@@ -15,6 +15,12 @@ export class AppEndpointsDto {
 
   @ApiProperty({ example: '/rides/pending' })
   pending: string;
+
+  @ApiProperty({ example: '/places' })
+  places: string;
+
+  @ApiProperty({ example: '/drivers/nearby' })
+  drivers: string;
 }
 
 export class AppInfoDto {
@@ -27,7 +33,10 @@ export class AppInfoDto {
   @ApiProperty({ example: '/docs', description: 'Documentación Swagger UI' })
   docs: string;
 
-  @ApiProperty({ example: '/docs-json', description: 'Especificación OpenAPI JSON' })
+  @ApiProperty({
+    example: '/docs-json',
+    description: 'Especificación OpenAPI JSON',
+  })
   swaggerJson: string;
 
   @ApiProperty({ type: AppEndpointsDto })

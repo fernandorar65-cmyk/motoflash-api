@@ -3,8 +3,8 @@ import { estimateTrip, haversineKm, round } from './geo';
 describe('geo', () => {
   it('calcula distancia entre dos puntos de Bogotá', () => {
     const km = haversineKm(
-      { lat: 4.6761, lng: -74.0483, address: 'Parque 93' },
-      { lat: 4.6686, lng: -74.0546, address: 'Zona T' },
+      { lat: 4.6761, lng: -74.0483 },
+      { lat: 4.6686, lng: -74.0546 },
     );
 
     expect(km).toBeGreaterThan(0.8);
@@ -13,8 +13,8 @@ describe('geo', () => {
 
   it('estima tarifa mínima para trayectos cortos', () => {
     const quote = estimateTrip(
-      { lat: 4.6761, lng: -74.0483, address: 'A' },
-      { lat: 4.6762, lng: -74.0484, address: 'B' },
+      { lat: 4.6761, lng: -74.0483 },
+      { lat: 4.6762, lng: -74.0484 },
     );
 
     expect(quote.estimatedFare).toBe(4000);

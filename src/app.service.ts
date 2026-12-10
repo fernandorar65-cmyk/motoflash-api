@@ -14,6 +14,8 @@ export class AppService {
         rides: '/rides',
         quote: '/rides/quote',
         pending: '/rides/pending',
+        places: '/places',
+        drivers: '/drivers/nearby',
       },
     };
   }

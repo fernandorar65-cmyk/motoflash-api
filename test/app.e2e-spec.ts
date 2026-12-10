@@ -71,4 +71,26 @@ describe('MotoFlash (e2e)', () => {
     expect(accepted.body.status).toBe('ACCEPTED');
     expect(accepted.body.motorcycleId).toBe('moto-carlos-1');
   });
+
+  it('lista lugares de Lima y pilotos cercanos', async () => {
+    const places = await request(app.getHttpServer())
+      .get('/places')
+      .query({ q: 'larcomar' })
+      .expect(200);
+
+    expect(places.body).toHaveLength(1);
+    expect(places.body[0].name).toBe('Larcomar');
+    expect(places.body[0].id).not.toBe('larcomar');
+
+    const drivers = await request(app.getHttpServer())
+      .get('/drivers/nearby')
+      .query({ lat: -12.1196, lng: -77.0336 })
+      .expect(200);
+
+    expect(drivers.body.length).toBeGreaterThan(0);
+    expect(drivers.body[0].name).toBe('Marco Rivas');
+    expect(
+      drivers.body.every((driver) => driver.availability === 'available'),
+    ).toBe(true);
+  });
 });

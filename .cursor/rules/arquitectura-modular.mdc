@@ -1,0 +1,60 @@
+---
+description: Arquitectura modular de MotoFlash. Clean Architecture y SOLID por contexto de negocio.
+alwaysApply: true
+---
+
+# MotoFlash — arquitectura modular
+
+Aplica a todo cambio en este repositorio. Simplicidad primero: no añadas capas, clases ni contratos si no hay una responsabilidad real.
+
+## Contextos
+
+Cada contexto es dueño de su lógica y de su almacén. No organices el código por capas globales (`src/controllers`, `src/services`).
+
+```
+src/modules/<contexto>/
+  domain/            entidades, enums y contratos. Sin NestJS ni HTTP
+  application/       servicios que coordinan el caso de uso
+  infrastructure/    repositorios en memoria u otro almacén
+  presentation/      controllers y DTOs
+  <contexto>.module.ts
+```
+
+Contextos actuales: `users`, `motorcycles`, `rides`, `places`, `drivers`. Lo compartido y sin dueño va en `src/common`.
+
+- Un módulo no importa la infraestructura de otro.
+- Entre módulos se habla por el servicio de aplicación exportado.
+- El repositorio no se exporta.
+- Sin dependencias circulares y sin duplicar la regla de negocio.
+
+## Dependencias
+
+Presentation → Application → Domain.
+
+Infrastructure implementa el contrato de `domain/` y se enlaza en el módulo:
+
+```typescript
+{ provide: UsersRepository, useClass: InMemoryUsersRepository }
+```
+
+Domain no importa NestJS, Swagger, Express ni el almacén. Application no importa la clase concreta del repositorio ni escribe HTTP. El controller no decide tarifas, estados ni pertenencia: delega.
+
+## Contratos
+
+- DTO: entrada o documentación de salida HTTP. Vive en `presentation/dto`.
+- Entidad: concepto de negocio. Vive en `domain`.
+- Contrato de persistencia: clase abstracta en `domain`, no dentro de `application` ni `infrastructure`.
+- No reutilices un DTO como entidad. No dupliques dos tipos con la misma forma si uno sobra.
+- Identificadores, campos y métodos en inglés. El texto que ve el usuario, en español.
+
+## SOLID, sin teatro
+
+Una clase, una responsabilidad. Contratos pequeños. El servicio depende del contrato, no de `InMemory*`.
+
+No crees un use case por cada método, ni un repositorio genérico, ni una jerarquía de errores nueva. Los servicios lanzan `NotFoundException`, `BadRequestException` y `ForbiddenException`, igual que el resto del módulo.
+
+## Antes de editar
+
+1. Ubica el contexto dueño. Si el cambio cruza más de un contexto, mantenlo detrás de su servicio.
+2. Toca solo las capas que el cambio necesita.
+3. No publiques una ruta de pagos, SOS, sesión OTP, tiempo real ni estados de viaje nuevos: ese corte está cerrado en `docs/apis.v1.md`.
