@@ -1,0 +1,13 @@
+*.js.map
+*.ts
+.git*
+.vscode
+local.settings.json
+test
+coverage
+src
+tsconfig.json
+tsconfig.build.json
+eslint.config.mjs
+docs
+README.md

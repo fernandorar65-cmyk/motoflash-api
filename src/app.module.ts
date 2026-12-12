@@ -1,21 +1,40 @@
 import { Module } from '@nestjs/common';
+import { APP_FILTER, APP_GUARD, APP_INTERCEPTOR } from '@nestjs/core';
+import { AdminModule } from './admin/admin.module';
 import { AppController } from './app.controller';
 import { AppService } from './app.service';
-import { DriversModule } from './modules/drivers/drivers.module';
-import { MotorcyclesModule } from './modules/motorcycles/motorcycles.module';
-import { PlacesModule } from './modules/places/places.module';
-import { RidesModule } from './modules/rides/rides.module';
-import { UsersModule } from './modules/users/users.module';
+import { AuthModule } from './auth/auth.module';
+import { JwtAuthGuard } from './common/auth/jwt-auth.guard';
+import { RolesGuard } from './common/auth/roles.guard';
+import { ApiExceptionFilter } from './common/http/api-exception.filter';
+import { EnvelopeInterceptor } from './common/http/envelope.interceptor';
+import { IdempotencyInterceptor } from './common/http/idempotency.interceptor';
+import { DriversModule } from './drivers/drivers.module';
+import { PlacesModule } from './places/places.module';
+import { QuotesModule } from './quotes/quotes.module';
+import { StoreModule } from './store/store.module';
+import { TripsModule } from './trips/trips.module';
+import { UsersModule } from './users/users.module';
 
 @Module({
   imports: [
+    StoreModule,
+    AuthModule,
     UsersModule,
-    MotorcyclesModule,
-    RidesModule,
     PlacesModule,
+    QuotesModule,
     DriversModule,
+    TripsModule,
+    AdminModule,
   ],
   controllers: [AppController],
-  providers: [AppService],
+  providers: [
+    AppService,
+    { provide: APP_GUARD, useClass: JwtAuthGuard },
+    { provide: APP_GUARD, useClass: RolesGuard },
+    { provide: APP_FILTER, useClass: ApiExceptionFilter },
+    { provide: APP_INTERCEPTOR, useClass: EnvelopeInterceptor },
+    { provide: APP_INTERCEPTOR, useClass: IdempotencyInterceptor },
+  ],
 })
 export class AppModule {}

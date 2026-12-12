@@ -1,10 +1,11 @@
 import { Test, TestingModule } from '@nestjs/testing';
-import { INestApplication, ValidationPipe } from '@nestjs/common';
+import { INestApplication } from '@nestjs/common';
 import request from 'supertest';
 import { App } from 'supertest/types';
 import { AppModule } from './../src/app.module';
+import { configureNestApp } from './../src/bootstrap';
 
-describe('MotoFlash (e2e)', () => {
+describe('MotoFlash contract (e2e)', () => {
   let app: INestApplication<App>;
 
   beforeEach(async () => {
@@ -13,13 +14,7 @@ describe('MotoFlash (e2e)', () => {
     }).compile();
 
     app = moduleFixture.createNestApplication();
-    app.useGlobalPipes(
-      new ValidationPipe({
-        whitelist: true,
-        forbidNonWhitelisted: true,
-        transform: true,
-      }),
-    );
+    configureNestApp(app);
     await app.init();
   });
 
@@ -27,49 +22,61 @@ describe('MotoFlash (e2e)', () => {
     await app.close();
   });
 
-  it('/ (GET)', () => {
+  it('GET /', () => {
     return request(app.getHttpServer())
       .get('/')
       .expect(200)
       .expect((res) => {
-        expect(res.body.name).toBe('MotoFlash API');
+        expect(res.body.data.name).toBe('MotoFlash API');
       });
   });
 
-  it('solicita y acepta un viaje punto a punto', async () => {
-    const created = await request(app.getHttpServer())
-      .post('/rides')
+  it('login → quote → trip → accept', async () => {
+    const passengerLogin = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .send({ identifier: '+51987654321', password: 'demo1234' })
+      .expect(201);
+
+    const passengerToken = passengerLogin.body.data.accessToken;
+
+    const driverLogin = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .send({ identifier: '+51911112222', password: 'demo1234' })
+      .expect(201);
+
+    const driverToken = driverLogin.body.data.accessToken;
+
+    const quote = await request(app.getHttpServer())
+      .post('/v1/quotes')
+      .set('Authorization', `Bearer ${passengerToken}`)
       .send({
-        passengerId: 'user-passenger-ana',
-        origin: {
-          lat: 4.6761,
-          lng: -74.0483,
-          address: 'Parque de la 93, Bogotá',
-        },
-        destination: {
-          lat: 4.6686,
-          lng: -74.0546,
-          address: 'Zona T, Bogotá',
-        },
+        origin: { latitude: -12.1217, longitude: -77.0306, placeId: 'plc_kennedy' },
+        destination: { latitude: -12.0858, longitude: -76.9772, placeId: 'plc_jockey' },
+        service: 'STANDARD',
       })
       .expect(201);
 
-    expect(created.body.status).toBe('REQUESTED');
+    expect(quote.body.data.quoteId).toMatch(/^quo_/);
+    expect(quote.body.data.farePen).toBeGreaterThan(0);
 
-    const pending = await request(app.getHttpServer())
-      .get('/rides/pending')
-      .query({ riderId: 'user-rider-carlos' })
-      .expect(200);
+    const trip = await request(app.getHttpServer())
+      .post('/v1/trips')
+      .set('Authorization', `Bearer ${passengerToken}`)
+      .send({
+        quoteId: quote.body.data.quoteId,
+        offeredFarePen: quote.body.data.farePen,
+        paymentMethod: 'CASH',
+      })
+      .expect(201);
 
-    expect(pending.body).toHaveLength(1);
+    expect(trip.body.data.status).toBe('SEARCHING_DRIVER');
 
     const accepted = await request(app.getHttpServer())
-      .patch(`/rides/${created.body.id}/accept`)
-      .send({ riderId: 'user-rider-carlos' })
-      .expect(200);
+      .post(`/v1/trips/${trip.body.data.id}/accept`)
+      .set('Authorization', `Bearer ${driverToken}`)
+      .expect(201);
 
-    expect(accepted.body.status).toBe('ACCEPTED');
-    expect(accepted.body.motorcycleId).toBe('moto-carlos-1');
+    expect(accepted.body.data.status).toBe('DRIVER_ON_THE_WAY');
   });
 
   it('lista lugares de Lima y pilotos cercanos', async () => {

@@ -5,18 +5,12 @@ export class AppService {
   getHello() {
     return {
       name: 'MotoFlash API',
-      description: 'Viajes en moto punto a punto, estilo Uber',
+      version: 'v1',
+      currency: 'PEN',
+      timezone: 'America/Lima',
       docs: '/docs',
       swaggerJson: '/docs-json',
-      endpoints: {
-        users: '/users',
-        motorcycles: '/motorcycles',
-        rides: '/rides',
-        quote: '/rides/quote',
-        pending: '/rides/pending',
-        places: '/places',
-        drivers: '/drivers/nearby',
-      },
+      host: 'Azure Functions HTTP + NestJS',
     };
   }
 }

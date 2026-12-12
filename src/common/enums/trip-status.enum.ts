@@ -1,0 +1,36 @@
+export enum TripStatus {
+  REQUESTED = 'REQUESTED',
+  SEARCHING_DRIVER = 'SEARCHING_DRIVER',
+  NEGOTIATING = 'NEGOTIATING',
+  ACCEPTED = 'ACCEPTED',
+  DRIVER_ON_THE_WAY = 'DRIVER_ON_THE_WAY',
+  DRIVER_ARRIVED = 'DRIVER_ARRIVED',
+  IN_PROGRESS = 'IN_PROGRESS',
+  COMPLETED = 'COMPLETED',
+  CANCELLED = 'CANCELLED',
+  EXPIRED = 'EXPIRED',
+}
+
+export const ACTIVE_TRIP_STATUSES: TripStatus[] = [
+  TripStatus.REQUESTED,
+  TripStatus.SEARCHING_DRIVER,
+  TripStatus.NEGOTIATING,
+  TripStatus.ACCEPTED,
+  TripStatus.DRIVER_ON_THE_WAY,
+  TripStatus.DRIVER_ARRIVED,
+  TripStatus.IN_PROGRESS,
+];
+
+export const TERMINAL_TRIP_STATUSES: TripStatus[] = [
+  TripStatus.COMPLETED,
+  TripStatus.CANCELLED,
+  TripStatus.EXPIRED,
+];
+
+export const CANCELABLE_STATUSES: TripStatus[] = [
+  TripStatus.REQUESTED,
+  TripStatus.SEARCHING_DRIVER,
+  TripStatus.NEGOTIATING,
+  TripStatus.ACCEPTED,
+  TripStatus.DRIVER_ON_THE_WAY,
+];

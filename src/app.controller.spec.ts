@@ -19,7 +19,7 @@ describe('AppController', () => {
       expect(appController.getHello()).toEqual(
         expect.objectContaining({
           name: 'MotoFlash API',
-          docs: '/docs',
+          version: 'v1',
         }),
       );
     });
