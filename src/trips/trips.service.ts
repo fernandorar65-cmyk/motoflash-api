@@ -13,7 +13,8 @@ import { paginate } from '../common/http/pagination';
 import { prefixedId, tripCode } from '../common/ids';
 import { inRange, parseDayRange, toIsoLima } from '../common/time/lima';
 import { QuotesService } from '../quotes/quotes.service';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
+import { DEMO_ADMIN_ID } from '../store/demo.constants';
 import { OfferRecord, TripRecord } from '../store/types';
 import { UsersService } from '../users/users.service';
 
@@ -27,12 +28,12 @@ const CHAT_STATUSES = [
 @Injectable()
 export class TripsService {
   constructor(
-    private readonly store: MemoryStore,
+    private readonly store: AppStoreService,
     private readonly quotesService: QuotesService,
     private readonly usersService: UsersService,
   ) {}
 
-  create(
+  async create(
     user: AuthUser,
     dto: {
       quoteId: string;
@@ -41,14 +42,14 @@ export class TripsService {
       notes?: string | null;
     },
   ) {
-    if (this.activeFor(user.id, 'passengerId')) {
+    if (await this.activeFor(user.id, 'passengerId')) {
       throw new ApiException(
         HttpStatus.CONFLICT,
         'TRIP_ALREADY_ACTIVE',
         'Ya tienes un viaje activo',
       );
     }
-    const quote = this.quotesService.requireValid(dto.quoteId, user.id);
+    const quote = await this.quotesService.requireValid(dto.quoteId, user.id);
     this.assertFareRange(dto.offeredFarePen, quote.farePen);
 
     const trip: TripRecord = {
@@ -66,11 +67,11 @@ export class TripsService {
       createdAt: new Date(),
       updatedAt: new Date(),
     };
-    this.store.trips.set(trip.id, trip);
+    await this.store.saveTrip(trip);
     return this.toResponse(trip, user);
   }
 
-  list(
+  async list(
     user: AuthUser,
     query: {
       status?: string;
@@ -86,7 +87,7 @@ export class TripsService {
       limit?: number;
     },
   ) {
-    let trips = [...this.store.trips.values()];
+    let trips = await this.store.listTrips();
 
     if (user.role === UserRole.PASSENGER) {
       trips = trips.filter((trip) => trip.passengerId === user.id);
@@ -143,13 +144,14 @@ export class TripsService {
 
     const page = paginate(trips, query.cursor, query.limit);
     return {
-      data: page.data.map((trip) => this.toResponse(trip, user)),
+      data: await Promise.all(page.data.map((trip) => this.toResponse(trip, user))),
       meta: page.meta,
     };
   }
 
-  active(user: AuthUser) {
-    const trip = [...this.store.trips.values()].find((item) => {
+  async active(user: AuthUser) {
+    const trips = await this.store.listTrips();
+    const trip = trips.find((item) => {
       if (!ACTIVE_TRIP_STATUSES.includes(item.status)) return false;
       if (user.role === UserRole.PASSENGER) return item.passengerId === user.id;
       if (user.role === UserRole.DRIVER) return item.driverId === user.id;
@@ -158,12 +160,12 @@ export class TripsService {
     return trip ? this.toResponse(trip, user) : null;
   }
 
-  findOne(id: string, user: AuthUser) {
-    return this.toResponse(this.requireTripFor(id, user), user);
+  async findOne(id: string, user: AuthUser) {
+    return this.toResponse(await this.requireTripFor(id, user), user);
   }
 
-  accept(id: string, user: AuthUser) {
-    const trip = this.requireTrip(id);
+  async accept(id: string, user: AuthUser) {
+    const trip = await this.requireTrip(id);
     this.assertDriver(user);
     this.assertStatus(
       trip,
@@ -177,7 +179,7 @@ export class TripsService {
         'Ya rechazaste esta solicitud',
       );
     }
-    if (this.activeFor(user.id, 'driverId')) {
+    if (await this.activeFor(user.id, 'driverId')) {
       throw new ApiException(
         HttpStatus.CONFLICT,
         'TRIP_ALREADY_ACTIVE',
@@ -188,14 +190,15 @@ export class TripsService {
     trip.acceptedFarePen = trip.offeredFarePen;
     trip.status = TripStatus.DRIVER_ON_THE_WAY;
     trip.acceptedAt = new Date();
-    this.touch(trip);
-    const driver = this.usersService.requireUser(user.id);
+    await this.touch(trip);
+    const driver = await this.usersService.requireUser(user.id);
     driver.driverStatus = DriverStatus.BUSY;
+    await this.store.saveUser(driver);
     return this.toResponse(trip, user);
   }
 
-  reject(id: string, user: AuthUser) {
-    const trip = this.requireTrip(id);
+  async reject(id: string, user: AuthUser) {
+    const trip = await this.requireTrip(id);
     this.assertDriver(user);
     this.assertStatus(
       trip,
@@ -205,21 +208,21 @@ export class TripsService {
     if (!trip.rejectedBy.includes(user.id)) {
       trip.rejectedBy.push(user.id);
     }
-    this.touch(trip);
+    await this.touch(trip);
     return { ok: true, tripId: trip.id, status: trip.status };
   }
 
-  arrive(id: string, user: AuthUser) {
-    const trip = this.requireAssignedDriver(id, user);
+  async arrive(id: string, user: AuthUser) {
+    const trip = await this.requireAssignedDriver(id, user);
     this.assertStatus(trip, [TripStatus.DRIVER_ON_THE_WAY], 'El piloto debe ir en camino');
     trip.status = TripStatus.DRIVER_ARRIVED;
     trip.arrivedAt = new Date();
-    this.touch(trip);
+    await this.touch(trip);
     return this.toResponse(trip, user);
   }
 
-  start(id: string, user: AuthUser) {
-    const trip = this.requireAssignedDriver(id, user);
+  async start(id: string, user: AuthUser) {
+    const trip = await this.requireAssignedDriver(id, user);
     this.assertStatus(
       trip,
       [TripStatus.DRIVER_ARRIVED],
@@ -227,30 +230,33 @@ export class TripsService {
     );
     trip.status = TripStatus.IN_PROGRESS;
     trip.startedAt = new Date();
-    this.touch(trip);
+    await this.touch(trip);
     return this.toResponse(trip, user);
   }
 
-  complete(id: string, user: AuthUser) {
-    const trip = this.requireAssignedDriver(id, user);
+  async complete(id: string, user: AuthUser) {
+    const trip = await this.requireAssignedDriver(id, user);
     this.assertStatus(trip, [TripStatus.IN_PROGRESS], 'El viaje debe estar en curso');
     trip.status = TripStatus.COMPLETED;
     trip.completedAt = new Date();
-    this.touch(trip);
+    await this.touch(trip);
+    const settings = await this.store.getSettings();
     const fare = trip.acceptedFarePen ?? trip.offeredFarePen;
-    const commission = fare * (this.store.settings.commissionPercent / 100);
-    this.pushLedger(user.id, 'TRIP_PAYOUT', fare - commission, trip.id);
-    this.pushLedger(user.id, 'COMMISSION', -commission, trip.id);
-    const driver = this.usersService.requireUser(user.id);
+    const commission = fare * (settings.commissionPercent / 100);
+    await this.pushLedger(user.id, 'TRIP_PAYOUT', fare - commission, trip.id);
+    await this.pushLedger(user.id, 'COMMISSION', -commission, trip.id);
+    const driver = await this.usersService.requireUser(user.id);
     driver.driverStatus = DriverStatus.AVAILABLE;
     driver.tripsCount += 1;
-    const passenger = this.usersService.requireUser(trip.passengerId);
+    await this.store.saveUser(driver);
+    const passenger = await this.usersService.requireUser(trip.passengerId);
     passenger.tripsCount += 1;
+    await this.store.saveUser(passenger);
     return this.toResponse(trip, user);
   }
 
-  cancel(id: string, user: AuthUser, reason?: string) {
-    const trip = this.requireTripFor(id, user);
+  async cancel(id: string, user: AuthUser, reason?: string) {
+    const trip = await this.requireTripFor(id, user);
     if (!CANCELABLE_STATUSES.includes(trip.status)) {
       throw new ApiException(
         HttpStatus.UNPROCESSABLE_ENTITY,
@@ -263,29 +269,30 @@ export class TripsService {
     trip.cancelledAt = new Date();
     trip.cancelReason = reason;
     trip.cancelledBy = user.id;
-    this.touch(trip);
+    await this.touch(trip);
     if (trip.driverId) {
-      const driver = this.usersService.requireUser(trip.driverId);
+      const driver = await this.usersService.requireUser(trip.driverId);
       driver.driverStatus = DriverStatus.AVAILABLE;
+      await this.store.saveUser(driver);
     }
     return this.toResponse(trip, user);
   }
 
-  offers(id: string, user: AuthUser, status?: string) {
-    this.requireTripFor(id, user);
-    let offers = [...this.store.offers.values()].filter((offer) => offer.tripId === id);
+  async offers(id: string, user: AuthUser, status?: string) {
+    await this.requireTripFor(id, user);
+    let offers = (await this.store.listOffers()).filter((offer) => offer.tripId === id);
     if (status) offers = offers.filter((offer) => offer.status === status);
     return offers;
   }
 
-  createOffer(id: string, user: AuthUser, farePen: number) {
-    const trip = this.requireTripFor(id, user);
+  async createOffer(id: string, user: AuthUser, farePen: number) {
+    const trip = await this.requireTripFor(id, user);
     this.assertStatus(
       trip,
       [TripStatus.SEARCHING_DRIVER, TripStatus.NEGOTIATING],
       'Ya no se puede ofertar',
     );
-    const quote = this.store.quotes.get(trip.quoteId);
+    const quote = await this.store.getQuote(trip.quoteId);
     if (quote) this.assertFareRange(farePen, quote.farePen);
     const offer: OfferRecord = {
       id: prefixedId('ofr'),
@@ -295,15 +302,15 @@ export class TripsService {
       status: 'PENDING',
       createdAt: new Date(),
     };
-    this.store.offers.set(offer.id, offer);
+    await this.store.saveOffer(offer);
     trip.status = TripStatus.NEGOTIATING;
-    this.touch(trip);
+    await this.touch(trip);
     return offer;
   }
 
-  acceptOffer(tripId: string, offerId: string, user: AuthUser) {
-    const trip = this.requireTripFor(tripId, user);
-    const offer = this.store.offers.get(offerId);
+  async acceptOffer(tripId: string, offerId: string, user: AuthUser) {
+    const trip = await this.requireTripFor(tripId, user);
+    const offer = await this.store.getOffer(offerId);
     if (!offer || offer.tripId !== tripId) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Oferta no encontrada');
     }
@@ -315,6 +322,7 @@ export class TripsService {
       );
     }
     offer.status = 'ACCEPTED';
+    await this.store.saveOffer(offer);
     trip.acceptedFarePen = offer.farePen;
     trip.offeredFarePen = offer.farePen;
     if (offer.fromUserId !== trip.passengerId) {
@@ -322,21 +330,19 @@ export class TripsService {
     }
     trip.status = TripStatus.DRIVER_ON_THE_WAY;
     trip.acceptedAt = new Date();
-    this.touch(trip);
+    await this.touch(trip);
     return this.toResponse(trip, user);
   }
 
-  messages(id: string, user: AuthUser, cursor?: string, limit?: number) {
-    const trip = this.requireTripFor(id, user);
+  async messages(id: string, user: AuthUser, cursor?: string, limit?: number) {
+    const trip = await this.requireTripFor(id, user);
     this.assertChat(trip);
-    const items = [...(this.store.messages.get(id) ?? [])].sort(
-      (a, b) => a.createdAt.getTime() - b.createdAt.getTime(),
-    );
+    const items = await this.store.listMessages(id);
     return paginate(items, cursor, limit);
   }
 
-  sendMessage(id: string, user: AuthUser, text: string) {
-    const trip = this.requireTripFor(id, user);
+  async sendMessage(id: string, user: AuthUser, text: string) {
+    const trip = await this.requireTripFor(id, user);
     this.assertChat(trip);
     const message = {
       id: prefixedId('msg'),
@@ -346,29 +352,28 @@ export class TripsService {
       createdAt: new Date(),
       readBy: [user.id],
     };
-    const list = this.store.messages.get(id) ?? [];
-    list.push(message);
-    this.store.messages.set(id, list);
+    await this.store.saveMessage(message);
     return message;
   }
 
-  readMessage(tripId: string, messageId: string, user: AuthUser) {
-    this.requireTripFor(tripId, user);
-    const list = this.store.messages.get(tripId) ?? [];
+  async readMessage(tripId: string, messageId: string, user: AuthUser) {
+    await this.requireTripFor(tripId, user);
+    const list = await this.store.listMessages(tripId);
     const message = list.find((item) => item.id === messageId);
     if (!message) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Mensaje no encontrado');
     }
     if (!message.readBy.includes(user.id)) message.readBy.push(user.id);
+    await this.store.saveMessage(message);
     return message;
   }
 
-  rate(
+  async rate(
     id: string,
     user: AuthUser,
     dto: { stars: number; tags?: string[]; comment?: string },
   ) {
-    const trip = this.requireTripFor(id, user);
+    const trip = await this.requireTripFor(id, user);
     if (trip.status !== TripStatus.COMPLETED) {
       throw new ApiException(
         HttpStatus.UNPROCESSABLE_ENTITY,
@@ -380,7 +385,7 @@ export class TripsService {
     if (!toUserId) {
       throw new ApiException(HttpStatus.CONFLICT, 'NO_COUNTERPART', 'No hay contraparte para calificar');
     }
-    const existing = (this.store.ratings.get(id) ?? []).find(
+    const existing = (await this.store.listRatingsByTrip(id)).find(
       (rating) => rating.fromUserId === user.id,
     );
     if (existing) {
@@ -396,15 +401,13 @@ export class TripsService {
       comment: dto.comment,
       createdAt: new Date(),
     };
-    const list = this.store.ratings.get(id) ?? [];
-    list.push(rating);
-    this.store.ratings.set(id, list);
-    this.recomputeRating(toUserId);
+    await this.store.saveRating(rating);
+    await this.recomputeRating(toUserId);
     return rating;
   }
 
-  payment(id: string, user: AuthUser) {
-    const trip = this.requireTripFor(id, user);
+  async payment(id: string, user: AuthUser) {
+    const trip = await this.requireTripFor(id, user);
     return {
       tripId: trip.id,
       method: trip.paymentMethod,
@@ -413,8 +416,8 @@ export class TripsService {
     };
   }
 
-  confirmPayment(id: string, user: AuthUser) {
-    const trip = this.requireAssignedDriver(id, user);
+  async confirmPayment(id: string, user: AuthUser) {
+    const trip = await this.requireAssignedDriver(id, user);
     if (trip.status !== TripStatus.COMPLETED) {
       throw new ApiException(
         HttpStatus.UNPROCESSABLE_ENTITY,
@@ -425,19 +428,17 @@ export class TripsService {
     return this.payment(id, user);
   }
 
-  sos(id: string, user: AuthUser) {
-    const trip = this.requireTripFor(id, user);
+  async sos(id: string, user: AuthUser) {
+    const trip = await this.requireTripFor(id, user);
     const notification = {
       id: prefixedId('ntf'),
-      userId: 'usr_admin',
+      userId: DEMO_ADMIN_ID,
       title: 'SOS',
       body: `Alerta SOS en viaje ${trip.code}`,
       read: false,
       createdAt: new Date(),
     };
-    const list = this.store.notifications.get('usr_admin') ?? [];
-    list.push(notification);
-    this.store.notifications.set('usr_admin', list);
+    await this.store.saveNotification(notification);
     return {
       ok: true,
       tripId: trip.id,
@@ -446,8 +447,8 @@ export class TripsService {
     };
   }
 
-  toResponse(trip: TripRecord, user: AuthUser) {
-    const quote = this.store.quotes.get(trip.quoteId);
+  async toResponse(trip: TripRecord, user: AuthUser) {
+    const quote = await this.store.getQuote(trip.quoteId);
     return {
       id: trip.id,
       code: trip.code,
@@ -470,16 +471,16 @@ export class TripsService {
     };
   }
 
-  private requireTrip(id: string) {
-    const trip = this.store.trips.get(id);
+  private async requireTrip(id: string) {
+    const trip = await this.store.getTrip(id);
     if (!trip) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Viaje no encontrado');
     }
     return trip;
   }
 
-  private requireTripFor(id: string, user: AuthUser) {
-    const trip = this.requireTrip(id);
+  private async requireTripFor(id: string, user: AuthUser) {
+    const trip = await this.requireTrip(id);
     const allowed =
       user.role === UserRole.ADMIN ||
       trip.passengerId === user.id ||
@@ -493,8 +494,8 @@ export class TripsService {
     return trip;
   }
 
-  private requireAssignedDriver(id: string, user: AuthUser) {
-    const trip = this.requireTrip(id);
+  private async requireAssignedDriver(id: string, user: AuthUser) {
+    const trip = await this.requireTrip(id);
     this.assertDriver(user);
     if (trip.driverId !== user.id) {
       throw new ApiException(HttpStatus.FORBIDDEN, 'FORBIDDEN', 'Este viaje no está asignado a ti');
@@ -542,25 +543,25 @@ export class TripsService {
     }
   }
 
-  private activeFor(userId: string, field: 'passengerId' | 'driverId') {
-    return [...this.store.trips.values()].some(
+  private async activeFor(userId: string, field: 'passengerId' | 'driverId') {
+    const trips = await this.store.listTrips();
+    return trips.some(
       (trip) => trip[field] === userId && ACTIVE_TRIP_STATUSES.includes(trip.status),
     );
   }
 
-  private touch(trip: TripRecord) {
+  private async touch(trip: TripRecord) {
     trip.updatedAt = new Date();
-    this.store.trips.set(trip.id, trip);
+    await this.store.saveTrip(trip);
   }
 
-  private pushLedger(
+  private async pushLedger(
     userId: string,
     type: 'TRIP_PAYOUT' | 'COMMISSION' | 'ADJUSTMENT',
     amountPen: number,
     tripId: string,
   ) {
-    const list = this.store.ledger.get(userId) ?? [];
-    list.push({
+    await this.store.addLedgerEntry({
       id: prefixedId('ldg'),
       userId,
       type,
@@ -568,16 +569,14 @@ export class TripsService {
       tripId,
       createdAt: new Date(),
     });
-    this.store.ledger.set(userId, list);
   }
 
-  private recomputeRating(userId: string) {
-    const ratings = [...this.store.ratings.values()]
-      .flat()
-      .filter((rating) => rating.toUserId === userId);
+  private async recomputeRating(userId: string) {
+    const ratings = await this.store.listRatingsToUser(userId);
     if (!ratings.length) return;
-    const user = this.usersService.requireUser(userId);
+    const user = await this.usersService.requireUser(userId);
     user.rating = round(ratings.reduce((sum, rating) => sum + rating.stars, 0) / ratings.length);
+    await this.store.saveUser(user);
   }
 
   private periodRange(period?: string, from?: string, to?: string): {

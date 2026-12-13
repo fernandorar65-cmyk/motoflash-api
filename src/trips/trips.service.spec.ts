@@ -1,12 +1,12 @@
 import { Test } from '@nestjs/testing';
+import { DriverStatus } from '../common/enums/driver-status.enum';
 import { UserRole } from '../common/enums/user-role.enum';
 import { TripStatus } from '../common/enums/trip-status.enum';
-import { PlacesModule } from '../places/places.module';
-import { QuotesModule } from '../quotes/quotes.module';
 import { QuotesService } from '../quotes/quotes.service';
-import { StoreModule } from '../store/store.module';
-import { DEMO_DRIVER_ID, DEMO_PASSENGER_ID } from '../store/memory.store';
-import { UsersModule } from '../users/users.module';
+import { AppStoreService } from '../store/app-store.service';
+import { DEMO_DRIVER_ID, DEMO_PASSENGER_ID } from '../store/demo.constants';
+import { TripRecord } from '../store/types';
+import { UsersService } from '../users/users.service';
 import { TripsService } from './trips.service';
 
 const passenger = {
@@ -23,37 +23,82 @@ const driver = {
 
 describe('TripsService', () => {
   let trips: TripsService;
-  let quotes: QuotesService;
+  const store = {
+    listTrips: jest.fn().mockResolvedValue([]),
+    saveTrip: jest.fn(async (trip: TripRecord) => trip),
+    getTrip: jest.fn(),
+    getQuote: jest.fn(),
+    getSettings: jest.fn().mockResolvedValue({ commissionPercent: 15, city: 'Lima', currency: 'PEN' }),
+    addLedgerEntry: jest.fn(),
+    saveUser: jest.fn(),
+    saveOffer: jest.fn(),
+    listOffers: jest.fn().mockResolvedValue([]),
+    listMessages: jest.fn().mockResolvedValue([]),
+    saveMessage: jest.fn(),
+    listRatingsByTrip: jest.fn().mockResolvedValue([]),
+    saveRating: jest.fn(),
+    listRatingsToUser: jest.fn().mockResolvedValue([]),
+    saveNotification: jest.fn(),
+  };
+  const quotes = {
+    requireValid: jest.fn(),
+  };
+  const users = {
+    requireUser: jest.fn(),
+  };
 
   beforeEach(async () => {
+    jest.clearAllMocks();
     const moduleRef = await Test.createTestingModule({
-      imports: [StoreModule, UsersModule, PlacesModule, QuotesModule],
-      providers: [TripsService],
+      providers: [
+        TripsService,
+        { provide: AppStoreService, useValue: store },
+        { provide: QuotesService, useValue: quotes },
+        { provide: UsersService, useValue: users },
+      ],
     }).compile();
 
     trips = moduleRef.get(TripsService);
-    quotes = moduleRef.get(QuotesService);
   });
 
-  it('crea, acepta, llega, inicia y completa un viaje', () => {
-    const quote = quotes.create(passenger, {
-      origin: { latitude: -12.1217, longitude: -77.0306, placeId: 'plc_kennedy' },
-      destination: { latitude: -12.0858, longitude: -76.9772, placeId: 'plc_jockey' },
-      service: 'STANDARD',
+  it('crea, acepta, llega, inicia y completa un viaje', async () => {
+    const quote = {
+      id: 'quo_test',
+      passengerId: DEMO_PASSENGER_ID,
+      farePen: 18.5,
+      origin: { latitude: -12.12, longitude: -77.03 },
+      destination: { latitude: -12.08, longitude: -76.97 },
+    };
+    quotes.requireValid.mockResolvedValue(quote);
+
+    let saved: TripRecord | undefined;
+    store.saveTrip.mockImplementation(async (trip: TripRecord) => {
+      saved = trip;
+      store.getTrip.mockResolvedValue(trip);
+      store.listTrips.mockResolvedValue([trip]);
+      return trip;
     });
 
-    const created = trips.create(passenger, {
-      quoteId: quote.quoteId,
+    users.requireUser.mockImplementation(async (id: string) => ({
+      id,
+      role: id === DEMO_DRIVER_ID ? UserRole.DRIVER : UserRole.PASSENGER,
+      driverStatus: DriverStatus.AVAILABLE,
+      tripsCount: 0,
+    }));
+
+    const created = await trips.create(passenger, {
+      quoteId: quote.id,
       offeredFarePen: quote.farePen,
       paymentMethod: 'CASH',
     });
     expect(created.status).toBe(TripStatus.SEARCHING_DRIVER);
 
-    const accepted = trips.accept(created.id, driver);
+    const accepted = await trips.accept(created.id, driver);
     expect(accepted.status).toBe(TripStatus.DRIVER_ON_THE_WAY);
+    expect(saved?.driverId).toBe(DEMO_DRIVER_ID);
 
-    expect(trips.arrive(created.id, driver).status).toBe(TripStatus.DRIVER_ARRIVED);
-    expect(trips.start(created.id, driver).status).toBe(TripStatus.IN_PROGRESS);
-    expect(trips.complete(created.id, driver).status).toBe(TripStatus.COMPLETED);
+    expect((await trips.arrive(created.id, driver)).status).toBe(TripStatus.DRIVER_ARRIVED);
+    expect((await trips.start(created.id, driver)).status).toBe(TripStatus.IN_PROGRESS);
+    expect((await trips.complete(created.id, driver)).status).toBe(TripStatus.COMPLETED);
   });
 });

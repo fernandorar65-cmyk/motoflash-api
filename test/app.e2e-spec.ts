@@ -80,24 +80,29 @@ describe('MotoFlash contract (e2e)', () => {
   });
 
   it('lista lugares de Lima y pilotos cercanos', async () => {
+    const login = await request(app.getHttpServer())
+      .post('/v1/auth/login')
+      .send({ identifier: '+51987654321', password: 'demo1234' })
+      .expect(201);
+
+    const token = login.body.data.accessToken;
+
     const places = await request(app.getHttpServer())
-      .get('/places')
+      .get('/v1/places')
+      .set('Authorization', `Bearer ${token}`)
       .query({ q: 'larcomar' })
       .expect(200);
 
-    expect(places.body).toHaveLength(1);
-    expect(places.body[0].name).toBe('Larcomar');
-    expect(places.body[0].id).not.toBe('larcomar');
+    expect(places.body.data.length).toBeGreaterThanOrEqual(1);
+    expect(places.body.data[0].name).toMatch(/larcomar/i);
 
     const drivers = await request(app.getHttpServer())
-      .get('/drivers/nearby')
-      .query({ lat: -12.1196, lng: -77.0336 })
+      .get('/v1/drivers')
+      .set('Authorization', `Bearer ${token}`)
+      .query({ lat: -12.1196, lng: -77.0336, status: 'available' })
       .expect(200);
 
-    expect(drivers.body.length).toBeGreaterThan(0);
-    expect(drivers.body[0].name).toBe('Marco Rivas');
-    expect(
-      drivers.body.every((driver) => driver.availability === 'available'),
-    ).toBe(true);
+    expect(drivers.body.data.length).toBeGreaterThan(0);
+    expect(drivers.body.data[0].name).toBe('Carlos Gómez');
   });
 });

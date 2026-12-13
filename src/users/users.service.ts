@@ -5,30 +5,30 @@ import { UserRole } from '../common/enums/user-role.enum';
 import { ApiException } from '../common/http/api-exception';
 import { paginate } from '../common/http/pagination';
 import { prefixedId } from '../common/ids';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 import { UserRecord } from '../store/types';
 
 @Injectable()
 export class UsersService {
-  constructor(private readonly store: MemoryStore) {}
+  constructor(private readonly store: AppStoreService) {}
 
-  getMe(user: AuthUser) {
-    const record = this.requireUser(user.id);
+  async getMe(user: AuthUser) {
+    const record = await this.requireUser(user.id);
     return this.toProfile(record);
   }
 
-  patchMe(
+  async patchMe(
     user: AuthUser,
     dto: { name?: string; phone?: string; photoUrl?: string; district?: string },
   ) {
-    const record = this.requireUser(user.id);
+    const record = await this.requireUser(user.id);
     Object.assign(record, dto);
-    this.store.users.set(record.id, record);
+    await this.store.saveUser(record);
     return this.toProfile(record);
   }
 
-  changePassword(user: AuthUser, currentPassword: string, newPassword: string) {
-    const record = this.requireUser(user.id);
+  async changePassword(user: AuthUser, currentPassword: string, newPassword: string) {
+    const record = await this.requireUser(user.id);
     if (!verifyPassword(currentPassword, record.passwordHash)) {
       throw new ApiException(
         HttpStatus.UNAUTHORIZED,
@@ -37,12 +37,12 @@ export class UsersService {
       );
     }
     record.passwordHash = hashPassword(newPassword);
-    this.store.users.set(record.id, record);
+    await this.store.saveUser(record);
     return { ok: true };
   }
 
-  stats(user: AuthUser) {
-    const record = this.requireUser(user.id);
+  async stats(user: AuthUser) {
+    const record = await this.requireUser(user.id);
     return {
       rating: record.rating,
       tripsCount: record.tripsCount,
@@ -51,81 +51,93 @@ export class UsersService {
     };
   }
 
-  addDeviceToken(user: AuthUser, token: string) {
-    const tokens = this.store.deviceTokens.get(user.id) ?? [];
+  async addDeviceToken(user: AuthUser, token: string) {
+    const tokens = await this.store.listDeviceTokens(user.id);
     if (!tokens.includes(token)) tokens.push(token);
-    this.store.deviceTokens.set(user.id, tokens);
+    await this.store.replaceDeviceTokens(user.id, tokens);
     return { token };
   }
 
-  removeDeviceToken(user: AuthUser, token: string) {
-    const tokens = (this.store.deviceTokens.get(user.id) ?? []).filter((item) => item !== token);
-    this.store.deviceTokens.set(user.id, tokens);
+  async removeDeviceToken(user: AuthUser, token: string) {
+    const tokens = (await this.store.listDeviceTokens(user.id)).filter((item) => item !== token);
+    await this.store.replaceDeviceTokens(user.id, tokens);
     return { ok: true };
   }
 
-  listPaymentMethods(user: AuthUser) {
-    return this.store.paymentMethods.get(user.id) ?? [];
+  async listPaymentMethods(user: AuthUser) {
+    return this.store.listPaymentMethods(user.id);
   }
 
-  addPaymentMethod(user: AuthUser, type: 'CASH' | 'YAPE', label?: string) {
-    const methods = this.store.paymentMethods.get(user.id) ?? [];
+  async addPaymentMethod(user: AuthUser, type: 'CASH' | 'YAPE', label?: string) {
     const method = {
       id: prefixedId('pay'),
       userId: user.id,
       type,
       label: label ?? (type === 'CASH' ? 'Efectivo' : 'Yape'),
     };
-    methods.push(method);
-    this.store.paymentMethods.set(user.id, methods);
+    await this.store.savePaymentMethod(method);
     return method;
   }
 
-  wallet(user: AuthUser) {
-    const entries = this.store.ledger.get(user.id) ?? [];
+  async wallet(user: AuthUser) {
+    const entries = await this.store.listLedger(user.id);
     const balancePen = entries.reduce((sum, entry) => sum + entry.amountPen, 0);
     return { balancePen: Math.round(balancePen * 100) / 100, currency: 'PEN' };
   }
 
-  ledger(user: AuthUser, type?: string, from?: string, to?: string, cursor?: string, limit?: number) {
-    let entries = [...(this.store.ledger.get(user.id) ?? [])].sort(
-      (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-    );
+  async ledger(
+    user: AuthUser,
+    type?: string,
+    from?: string,
+    to?: string,
+    cursor?: string,
+    limit?: number,
+  ) {
+    let entries = await this.store.listLedger(user.id);
     if (type) {
       const types = type.split(',');
       entries = entries.filter((entry) => types.includes(entry.type));
     }
-    if (from) entries = entries.filter((entry) => entry.createdAt >= new Date(`${from}T00:00:00-05:00`));
-    if (to) entries = entries.filter((entry) => entry.createdAt <= new Date(`${to}T23:59:59.999-05:00`));
+    if (from) {
+      entries = entries.filter((entry) => entry.createdAt >= new Date(`${from}T00:00:00-05:00`));
+    }
+    if (to) {
+      entries = entries.filter(
+        (entry) => entry.createdAt <= new Date(`${to}T23:59:59.999-05:00`),
+      );
+    }
     return paginate(entries, cursor, limit);
   }
 
-  favorites(user: AuthUser) {
-    return this.store.favorites.get(user.id) ?? [];
+  async favorites(user: AuthUser) {
+    return this.store.listFavorites(user.id);
   }
 
-  addFavorite(
+  async addFavorite(
     user: AuthUser,
-    dto: { label: string; kind: 'home' | 'work' | 'custom'; latitude: number; longitude: number; address: string },
+    dto: {
+      label: string;
+      kind: 'home' | 'work' | 'custom';
+      latitude: number;
+      longitude: number;
+      address: string;
+    },
   ) {
-    const list = this.store.favorites.get(user.id) ?? [];
     const favorite = { id: prefixedId('fav'), userId: user.id, ...dto };
-    list.push(favorite);
-    this.store.favorites.set(user.id, list);
+    await this.store.saveFavorite(favorite);
     return favorite;
   }
 
-  removeFavorite(user: AuthUser, id: string) {
-    const list = (this.store.favorites.get(user.id) ?? []).filter((item) => item.id !== id);
-    this.store.favorites.set(user.id, list);
+  async removeFavorite(user: AuthUser, id: string) {
+    await this.store.deleteFavorite(user.id, id);
     return { ok: true };
   }
 
-  emergencyContacts(user: AuthUser) {
-    return this.store.emergencyContacts.get(user.id) ?? [];
+  async emergencyContacts(user: AuthUser) {
+    return this.store.listEmergencyContacts(user.id);
   }
 
-  setEmergencyContacts(user: AuthUser, contacts: { name: string; phone: string }[]) {
+  async setEmergencyContacts(user: AuthUser, contacts: { name: string; phone: string }[]) {
     if (contacts.length > 3) {
       throw new ApiException(
         HttpStatus.BAD_REQUEST,
@@ -133,39 +145,35 @@ export class UsersService {
         'Máximo 3 contactos de emergencia',
       );
     }
-    this.store.emergencyContacts.set(user.id, contacts);
+    await this.store.replaceEmergencyContacts(user.id, contacts);
     return contacts;
   }
 
-  notifications(user: AuthUser, unread?: boolean, cursor?: string, limit?: number) {
-    let items = [...(this.store.notifications.get(user.id) ?? [])].sort(
-      (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
-    );
+  async notifications(user: AuthUser, unread?: boolean, cursor?: string, limit?: number) {
+    let items = await this.store.listNotifications(user.id);
     if (unread) items = items.filter((item) => !item.read);
     return paginate(items, cursor, limit);
   }
 
-  readNotification(user: AuthUser, id: string) {
-    const items = this.store.notifications.get(user.id) ?? [];
+  async readNotification(user: AuthUser, id: string) {
+    const items = await this.store.listNotifications(user.id);
     const item = items.find((notification) => notification.id === id);
     if (!item) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Notificación no encontrada');
     }
     item.read = true;
+    await this.store.updateNotification(item);
     return item;
   }
 
-  readAllNotifications(user: AuthUser) {
-    const items = this.store.notifications.get(user.id) ?? [];
-    items.forEach((item) => {
-      item.read = true;
-    });
+  async readAllNotifications(user: AuthUser) {
+    await this.store.markAllNotificationsRead(user.id);
     return { ok: true };
   }
 
-  ratings(userId: string, cursor?: string, limit?: number) {
-    this.requireUser(userId);
-    const all = [...this.store.ratings.values()].flat().filter((rating) => rating.toUserId === userId);
+  async ratings(userId: string, cursor?: string, limit?: number) {
+    await this.requireUser(userId);
+    const all = await this.store.listRatingsToUser(userId);
     return paginate(all, cursor, limit);
   }
 
@@ -184,15 +192,19 @@ export class UsersService {
     };
   }
 
-  requireUser(id: string) {
-    const user = this.store.users.get(id);
+  async requireUser(id: string) {
+    const user = await this.store.findUserById(id);
     if (!user) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Usuario no encontrado');
     }
     return user;
   }
 
-  private toProfile(record: UserRecord) {
+  private async toProfile(record: UserRecord) {
+    const docs =
+      record.role === UserRole.DRIVER
+        ? await this.store.listDocuments(record.id)
+        : [];
     return {
       id: record.id,
       name: record.name,
@@ -204,7 +216,7 @@ export class UsersService {
       rating: record.rating,
       documents:
         record.role === UserRole.DRIVER
-          ? (this.store.documents.get(record.id) ?? []).map((doc) => ({
+          ? docs.map((doc) => ({
               type: doc.type,
               status: doc.status,
             }))

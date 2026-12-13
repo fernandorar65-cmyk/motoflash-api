@@ -11,19 +11,19 @@ import { ApiException } from '../common/http/api-exception';
 import { paginate } from '../common/http/pagination';
 import { prefixedId } from '../common/ids';
 import { inRange, parseDayRange } from '../common/time/lima';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 import { UsersService } from '../users/users.service';
 
 @Injectable()
 export class DriversService {
   constructor(
-    private readonly store: MemoryStore,
+    private readonly store: AppStoreService,
     private readonly usersService: UsersService,
   ) {}
 
-  list(lat?: number, lng?: number, radiusKm = 5, status?: string, limit = 20) {
+  async list(lat?: number, lng?: number, radiusKm = 5, status?: string, limit = 20) {
     const cap = Math.min(radiusKm, 15);
-    let drivers = [...this.store.users.values()].filter(
+    let drivers = (await this.store.listUsers()).filter(
       (user) => user.role === UserRole.DRIVER,
     );
     if (status) {
@@ -48,8 +48,8 @@ export class DriversService {
     );
   }
 
-  findOne(id: string, viewer: AuthUser) {
-    const driver = this.usersService.requireUser(id);
+  async findOne(id: string, viewer: AuthUser) {
+    const driver = await this.usersService.requireUser(id);
     if (driver.role !== UserRole.DRIVER) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Piloto no encontrado');
     }
@@ -64,22 +64,22 @@ export class DriversService {
     return this.usersService.toPublicDriver(driver);
   }
 
-  reviews(id: string, cursor?: string, limit?: number) {
+  async reviews(id: string, cursor?: string, limit?: number) {
     return this.usersService.ratings(id, cursor, limit);
   }
 
-  setAvailability(user: AuthUser, status: DriverStatus) {
-    const driver = this.requireDriver(user.id);
+  async setAvailability(user: AuthUser, status: DriverStatus) {
+    const driver = await this.requireDriver(user.id);
     driver.driverStatus = status;
     if (status === DriverStatus.OFFLINE) {
       driver.location = undefined;
     }
-    this.store.users.set(driver.id, driver);
+    await this.store.saveUser(driver);
     return { status: driver.driverStatus };
   }
 
-  documents(user: AuthUser, status?: string) {
-    let docs = this.store.documents.get(user.id) ?? [];
+  async documents(user: AuthUser, status?: string) {
+    let docs = await this.store.listDocuments(user.id);
     if (status) {
       const statuses = status.split(',');
       docs = docs.filter((doc) => statuses.includes(doc.status));
@@ -87,8 +87,7 @@ export class DriversService {
     return docs;
   }
 
-  addDocument(user: AuthUser, dto: { type: string; fileName: string }) {
-    const docs = this.store.documents.get(user.id) ?? [];
+  async addDocument(user: AuthUser, dto: { type: string; fileName: string }) {
     const doc = {
       id: prefixedId('doc'),
       driverId: user.id,
@@ -96,35 +95,35 @@ export class DriversService {
       fileName: dto.fileName,
       status: 'pending' as const,
     };
-    docs.push(doc);
-    this.store.documents.set(user.id, docs);
+    await this.store.saveDocument(doc);
     return doc;
   }
 
-  updateVehicle(
+  async updateVehicle(
     user: AuthUser,
     dto: { plate?: string; model?: string; color?: string; cc?: number },
   ) {
-    const driver = this.requireDriver(user.id);
+    const driver = await this.requireDriver(user.id);
     driver.vehicle = {
       plate: dto.plate ?? driver.vehicle?.plate ?? '',
       model: dto.model ?? driver.vehicle?.model ?? '',
       color: dto.color ?? driver.vehicle?.color ?? '',
       cc: dto.cc ?? driver.vehicle?.cc ?? 0,
     };
-    this.store.users.set(driver.id, driver);
+    await this.store.saveUser(driver);
     return driver.vehicle;
   }
 
-  earnings(user: AuthUser, period = 'today') {
-    const trips = this.completedInPeriod(user.id, period);
+  async earnings(user: AuthUser, period = 'today') {
+    const settings = await this.store.getSettings();
+    const trips = await this.completedInPeriod(user.id, period);
     const totalPen = trips.reduce(
       (sum, trip) => sum + (trip.acceptedFarePen ?? trip.offeredFarePen),
       0,
     );
-    const commission = totalPen * (this.store.settings.commissionPercent / 100);
+    const commission = totalPen * (settings.commissionPercent / 100);
     const net = totalPen - commission;
-    const weekTrips = this.completedInPeriod(user.id, 'week');
+    const weekTrips = await this.completedInPeriod(user.id, 'week');
     const weekTotalPen = weekTrips.reduce(
       (sum, trip) => sum + (trip.acceptedFarePen ?? trip.offeredFarePen),
       0,
@@ -137,14 +136,14 @@ export class DriversService {
       averagePen: trips.length ? roundMoney(net / trips.length) : 0,
       changePercent: 0,
       weekTotalPen: roundMoney(
-        weekTotalPen * (1 - this.store.settings.commissionPercent / 100),
+        weekTotalPen * (1 - settings.commissionPercent / 100),
       ),
     };
   }
 
-  earningsDays(user: AuthUser, from?: string, to?: string) {
+  async earningsDays(user: AuthUser, from?: string, to?: string) {
     const { start, end } = parseDayRange(from, to);
-    const trips = [...this.store.trips.values()].filter(
+    const trips = (await this.store.listTrips()).filter(
       (trip) =>
         trip.driverId === user.id &&
         trip.status === TripStatus.COMPLETED &&
@@ -163,7 +162,22 @@ export class DriversService {
     }));
   }
 
-  private completedInPeriod(driverId: string, period: string) {
+  async listMyTrips(
+    user: AuthUser,
+    status?: string,
+    cursor?: string,
+    limit?: number,
+  ) {
+    let trips = (await this.store.listTrips()).filter((trip) => trip.driverId === user.id);
+    if (status) {
+      const statuses = status.split(',') as TripStatus[];
+      trips = trips.filter((trip) => statuses.includes(trip.status));
+    }
+    trips.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    return paginate(trips, cursor, limit);
+  }
+
+  private async completedInPeriod(driverId: string, period: string) {
     const now = new Date();
     let start: Date;
     if (period === 'week') {
@@ -173,7 +187,7 @@ export class DriversService {
     } else {
       start = new Date(`${now.toISOString().slice(0, 10)}T00:00:00-05:00`);
     }
-    return [...this.store.trips.values()].filter(
+    return (await this.store.listTrips()).filter(
       (trip) =>
         trip.driverId === driverId &&
         trip.status === TripStatus.COMPLETED &&
@@ -182,8 +196,8 @@ export class DriversService {
     );
   }
 
-  private requireDriver(id: string) {
-    const user = this.usersService.requireUser(id);
+  private async requireDriver(id: string) {
+    const user = await this.usersService.requireUser(id);
     if (user.role !== UserRole.DRIVER) {
       throw new ApiException(
         HttpStatus.FORBIDDEN,
@@ -194,8 +208,9 @@ export class DriversService {
     return user;
   }
 
-  hasActiveTrip(driverId: string) {
-    return [...this.store.trips.values()].some(
+  async hasActiveTrip(driverId: string) {
+    const trips = await this.store.listTrips();
+    return trips.some(
       (trip) =>
         trip.driverId === driverId && ACTIVE_TRIP_STATUSES.includes(trip.status),
     );

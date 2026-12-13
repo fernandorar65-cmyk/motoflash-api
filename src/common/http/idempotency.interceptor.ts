@@ -4,12 +4,13 @@ import {
   Injectable,
   NestInterceptor,
 } from '@nestjs/common';
-import { Observable, of, tap } from 'rxjs';
-import { MemoryStore } from '../../store/memory.store';
+import { from, Observable, of } from 'rxjs';
+import { switchMap, tap } from 'rxjs/operators';
+import { AppStoreService } from '../../store/app-store.service';
 
 @Injectable()
 export class IdempotencyInterceptor implements NestInterceptor {
-  constructor(private readonly store: MemoryStore) {}
+  constructor(private readonly store: AppStoreService) {}
 
   intercept(context: ExecutionContext, next: CallHandler): Observable<unknown> {
     const req = context.switchToHttp().getRequest();
@@ -22,14 +23,16 @@ export class IdempotencyInterceptor implements NestInterceptor {
       return next.handle();
     }
 
-    const cached = this.store.idempotency.get(key);
-    if (cached) {
-      return of(cached);
-    }
-
-    return next.handle().pipe(
-      tap((body) => {
-        this.store.idempotency.set(key, body);
+    return from(this.store.getIdempotency(key)).pipe(
+      switchMap((cached) => {
+        if (cached) {
+          return of(cached);
+        }
+        return next.handle().pipe(
+          tap((body) => {
+            void this.store.setIdempotency(key, body);
+          }),
+        );
       }),
     );
   }

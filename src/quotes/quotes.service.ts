@@ -7,7 +7,7 @@ import { ApiException } from '../common/http/api-exception';
 import { prefixedId } from '../common/ids';
 import { toIsoLima } from '../common/time/lima';
 import { PlacesService } from '../places/places.service';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 import { Coordinates, QuoteRecord } from '../store/types';
 
 const QUOTE_TTL_MS = 3 * 60 * 1000;
@@ -15,11 +15,11 @@ const QUOTE_TTL_MS = 3 * 60 * 1000;
 @Injectable()
 export class QuotesService {
   constructor(
-    private readonly store: MemoryStore,
+    private readonly store: AppStoreService,
     private readonly placesService: PlacesService,
   ) {}
 
-  create(
+  async create(
     user: AuthUser,
     dto: {
       origin: Coordinates;
@@ -28,26 +28,26 @@ export class QuotesService {
     },
   ) {
     const estimate = estimateQuote(dto.origin, dto.destination);
-    const pickupMinutes = this.nearestPickup(dto.origin);
+    const pickupMinutes = await this.nearestPickup(dto.origin);
     const quote: QuoteRecord = {
       id: prefixedId('quo'),
       passengerId: user.id,
-      origin: this.resolvePoint(dto.origin),
-      destination: this.resolvePoint(dto.destination),
+      origin: await this.resolvePoint(dto.origin),
+      destination: await this.resolvePoint(dto.destination),
       service: dto.service ?? 'STANDARD',
       pickupMinutes,
       expiresAt: new Date(Date.now() + QUOTE_TTL_MS),
       createdAt: new Date(),
       ...estimate,
     };
-    this.store.quotes.set(quote.id, quote);
-    this.placesService.remember(user.id, dto.origin.placeId);
-    this.placesService.remember(user.id, dto.destination.placeId);
+    await this.store.saveQuote(quote);
+    await this.placesService.remember(user.id, dto.origin.placeId);
+    await this.placesService.remember(user.id, dto.destination.placeId);
     return this.toResponse(quote);
   }
 
-  requireValid(quoteId: string, passengerId: string) {
-    const quote = this.store.quotes.get(quoteId);
+  async requireValid(quoteId: string, passengerId: string) {
+    const quote = await this.store.getQuote(quoteId);
     if (!quote) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'QUOTE_NOT_FOUND', 'Cotización no encontrada');
     }
@@ -78,9 +78,9 @@ export class QuotesService {
     };
   }
 
-  private resolvePoint(point: Coordinates): Coordinates {
+  private async resolvePoint(point: Coordinates): Promise<Coordinates> {
     if (point.placeId) {
-      const place = this.store.places.get(point.placeId);
+      const place = await this.store.getPlace(point.placeId);
       if (place) {
         return {
           latitude: point.latitude ?? place.latitude,
@@ -94,8 +94,8 @@ export class QuotesService {
     return point;
   }
 
-  private nearestPickup(origin: Coordinates) {
-    const drivers = [...this.store.users.values()].filter(
+  private async nearestPickup(origin: Coordinates) {
+    const drivers = (await this.store.listUsers()).filter(
       (user) =>
         user.role === UserRole.DRIVER &&
         user.driverStatus === DriverStatus.AVAILABLE &&

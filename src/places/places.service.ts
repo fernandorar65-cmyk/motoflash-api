@@ -2,14 +2,14 @@ import { HttpStatus, Injectable } from '@nestjs/common';
 import { AuthUser } from '../common/auth/current-user.decorator';
 import { haversineKm } from '../common/geo';
 import { ApiException } from '../common/http/api-exception';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 
 @Injectable()
 export class PlacesService {
-  constructor(private readonly store: MemoryStore) {}
+  constructor(private readonly store: AppStoreService) {}
 
-  search(q?: string, lat?: number, lng?: number, category?: string, limit = 20) {
-    let places = [...this.store.places.values()];
+  async search(q?: string, lat?: number, lng?: number, category?: string, limit = 20) {
+    let places = await this.store.listPlaces();
     if (q) {
       const term = q.toLowerCase();
       places = places.filter(
@@ -36,25 +36,26 @@ export class PlacesService {
     return places.slice(0, Math.min(limit, 50));
   }
 
-  recent(user: AuthUser, limit = 10) {
-    const ids = this.store.recentPlaces.get(user.id) ?? [];
-    return ids
-      .map((id) => this.store.places.get(id))
-      .filter(Boolean)
-      .slice(0, limit);
+  async recent(user: AuthUser, limit = 10) {
+    const ids = await this.store.getRecentPlaceIds(user.id);
+    const rows = await Promise.all(ids.map((id) => this.store.getPlace(id)));
+    return rows.filter(Boolean).slice(0, limit);
   }
 
-  findOne(id: string) {
-    const place = this.store.places.get(id);
+  async findOne(id: string) {
+    const place = await this.store.getPlace(id);
     if (!place) {
       throw new ApiException(HttpStatus.NOT_FOUND, 'NOT_FOUND', 'Lugar no encontrado');
     }
     return place;
   }
 
-  remember(userId: string, placeId?: string) {
+  async remember(userId: string, placeId?: string) {
     if (!placeId) return;
-    const current = this.store.recentPlaces.get(userId) ?? [];
-    this.store.recentPlaces.set(userId, [placeId, ...current.filter((id) => id !== placeId)].slice(0, 10));
+    const current = await this.store.getRecentPlaceIds(userId);
+    await this.store.setRecentPlaceIds(
+      userId,
+      [placeId, ...current.filter((id) => id !== placeId)].slice(0, 10),
+    );
   }
 }

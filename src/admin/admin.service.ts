@@ -3,38 +3,37 @@ import { TripStatus } from '../common/enums/trip-status.enum';
 import { UserRole } from '../common/enums/user-role.enum';
 import { paginate } from '../common/http/pagination';
 import { inRange, parseDayRange, toIsoLima } from '../common/time/lima';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 import { prefixedId } from '../common/ids';
 
 @Injectable()
 export class AdminService {
-  constructor(private readonly store: MemoryStore) {}
+  constructor(private readonly store: AppStoreService) {}
 
-  metrics(period = 'today') {
-    const trips = this.tripsInPeriod(period);
+  async metrics(period = 'today') {
+    const trips = await this.tripsInPeriod(period);
+    const settings = await this.store.getSettings();
     const completed = trips.filter((trip) => trip.status === TripStatus.COMPLETED);
     const revenue = completed.reduce(
       (sum, trip) => sum + (trip.acceptedFarePen ?? trip.offeredFarePen),
       0,
     );
-    const commissionPen = round(revenue * (this.store.settings.commissionPercent / 100));
+    const commissionPen = round(revenue * (settings.commissionPercent / 100));
+    const users = await this.store.listUsers();
     return {
       period,
       trips: trips.length,
       tripsCompleted: completed.length,
       revenuePen: round(revenue),
       commissionPen,
-      drivers: [...this.store.users.values()].filter((user) => user.role === UserRole.DRIVER)
-        .length,
-      passengers: [...this.store.users.values()].filter(
-        (user) => user.role === UserRole.PASSENGER,
-      ).length,
+      drivers: users.filter((user) => user.role === UserRole.DRIVER).length,
+      passengers: users.filter((user) => user.role === UserRole.PASSENGER).length,
     };
   }
 
-  series(metric = 'trips', from?: string, to?: string) {
+  async series(metric = 'trips', from?: string, to?: string) {
     const { start, end } = parseDayRange(from, to);
-    const trips = [...this.store.trips.values()].filter((trip) =>
+    const trips = (await this.store.listTrips()).filter((trip) =>
       inRange(trip.createdAt, start, end),
     );
     const byDay = new Map<string, number>();
@@ -49,8 +48,15 @@ export class AdminService {
     return [...byDay.entries()].map(([day, value]) => ({ day, value: round(value) }));
   }
 
-  trips(query: { status?: string; from?: string; to?: string; q?: string; cursor?: string; limit?: number }) {
-    let trips = [...this.store.trips.values()].sort(
+  async trips(query: {
+    status?: string;
+    from?: string;
+    to?: string;
+    q?: string;
+    cursor?: string;
+    limit?: number;
+  }) {
+    let trips = (await this.store.listTrips()).sort(
       (a, b) => b.createdAt.getTime() - a.createdAt.getTime(),
     );
     if (query.status) {
@@ -66,11 +72,13 @@ export class AdminService {
     return paginate(trips, query.cursor, query.limit);
   }
 
-  drivers(status?: string, q?: string, cursor?: string, limit?: number) {
-    let drivers = [...this.store.users.values()].filter((user) => user.role === UserRole.DRIVER);
+  async drivers(status?: string, q?: string, cursor?: string, limit?: number) {
+    let drivers = (await this.store.listUsers()).filter((user) => user.role === UserRole.DRIVER);
     if (status) {
       const statuses = status.split(',');
-      drivers = drivers.filter((driver) => driver.driverStatus && statuses.includes(driver.driverStatus));
+      drivers = drivers.filter(
+        (driver) => driver.driverStatus && statuses.includes(driver.driverStatus),
+      );
     }
     if (q) {
       const term = q.toLowerCase();
@@ -83,19 +91,20 @@ export class AdminService {
     return paginate(drivers, cursor, limit);
   }
 
-  driver(id: string) {
-    return this.store.users.get(id) ?? null;
+  async driver(id: string) {
+    return (await this.store.findUserById(id)) ?? null;
   }
 
-  earnings(period = 'week') {
-    const trips = this.tripsInPeriod(period).filter(
+  async earnings(period = 'week') {
+    const trips = (await this.tripsInPeriod(period)).filter(
       (trip) => trip.status === TripStatus.COMPLETED,
     );
     const total = trips.reduce(
       (sum, trip) => sum + (trip.acceptedFarePen ?? trip.offeredFarePen),
       0,
     );
-    const commissionPercent = this.store.settings.commissionPercent;
+    const settings = await this.store.getSettings();
+    const commissionPercent = settings.commissionPercent;
     const commissionPen = round(total * (commissionPercent / 100));
     return {
       period,
@@ -106,8 +115,8 @@ export class AdminService {
     };
   }
 
-  leaders(period = 'week', limit = 10) {
-    const trips = this.tripsInPeriod(period).filter(
+  async leaders(period = 'week', limit = 10) {
+    const trips = (await this.tripsInPeriod(period)).filter(
       (trip) => trip.status === TripStatus.COMPLETED && trip.driverId,
     );
     const byDriver = new Map<string, number>();
@@ -115,19 +124,21 @@ export class AdminService {
       const fare = trip.acceptedFarePen ?? trip.offeredFarePen;
       byDriver.set(trip.driverId as string, (byDriver.get(trip.driverId as string) ?? 0) + fare);
     }
-    return [...byDriver.entries()]
+    const entries = [...byDriver.entries()]
       .sort((a, b) => b[1] - a[1])
-      .slice(0, limit)
-      .map(([driverId, totalPen]) => ({
+      .slice(0, limit);
+    return Promise.all(
+      entries.map(async ([driverId, totalPen]) => ({
         driverId,
-        name: this.store.users.get(driverId)?.name,
+        name: (await this.store.findUserById(driverId))?.name,
         totalPen: round(totalPen),
-      }));
+      })),
+    );
   }
 
-  reports(type?: string) {
+  async reports(type?: string) {
     const types = (type ?? 'cancellations,peak_hours,districts,payment_methods').split(',');
-    const trips = [...this.store.trips.values()];
+    const trips = await this.store.listTrips();
     const result: Record<string, unknown> = {};
     if (types.includes('cancellations')) {
       result.cancellations = trips.filter((trip) => trip.status === TripStatus.CANCELLED).length;
@@ -166,16 +177,15 @@ export class AdminService {
     };
   }
 
-  getSettings() {
-    return this.store.settings;
+  async getSettings() {
+    return this.store.getSettings();
   }
 
-  patchSettings(dto: { commissionPercent?: number; city?: string }) {
-    this.store.settings = { ...this.store.settings, ...dto };
-    return this.store.settings;
+  async patchSettings(dto: { commissionPercent?: number; city?: string }) {
+    return this.store.patchSettings(dto);
   }
 
-  private tripsInPeriod(period: string) {
+  private async tripsInPeriod(period: string) {
     const now = new Date();
     const start =
       period === 'week'
@@ -183,7 +193,7 @@ export class AdminService {
         : period === 'month'
           ? new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000)
           : new Date(`${now.toISOString().slice(0, 10)}T00:00:00-05:00`);
-    return [...this.store.trips.values()].filter((trip) => trip.createdAt >= start);
+    return (await this.store.listTrips()).filter((trip) => trip.createdAt >= start);
   }
 }
 

@@ -4,19 +4,13 @@ import { CurrentUser } from '../common/auth/current-user.decorator';
 import { Roles } from '../common/auth/roles.decorator';
 import { DriverStatus } from '../common/enums/driver-status.enum';
 import { UserRole } from '../common/enums/user-role.enum';
-import { MemoryStore } from '../store/memory.store';
-import { paginate } from '../common/http/pagination';
-import { TripStatus } from '../common/enums/trip-status.enum';
 import { DriversService } from './drivers.service';
 
 @ApiBearerAuth()
 @ApiTags('drivers')
 @Controller('drivers')
 export class DriversController {
-  constructor(
-    private readonly driversService: DriversService,
-    private readonly store: MemoryStore,
-  ) {}
+  constructor(private readonly driversService: DriversService) {}
 
   @Get()
   @Roles(UserRole.PASSENGER, UserRole.ADMIN)
@@ -99,13 +93,12 @@ export class DriversController {
     @Query('cursor') cursor?: string,
     @Query('limit') limit?: string,
   ) {
-    let trips = [...this.store.trips.values()].filter((trip) => trip.driverId === user.id);
-    if (status) {
-      const statuses = status.split(',') as TripStatus[];
-      trips = trips.filter((trip) => statuses.includes(trip.status));
-    }
-    trips.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
-    return paginate(trips, cursor, limit ? Number(limit) : undefined);
+    return this.driversService.listMyTrips(
+      user,
+      status,
+      cursor,
+      limit ? Number(limit) : undefined,
+    );
   }
 
   @Get(':id/reviews')

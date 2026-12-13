@@ -1,9 +1,11 @@
 import { Global, Module } from '@nestjs/common';
-import { MemoryStore } from './memory.store';
+import { DatabaseModule } from '../database/database.module';
+import { AppStoreService } from './app-store.service';
 
 @Global()
 @Module({
-  providers: [MemoryStore],
-  exports: [MemoryStore],
+  imports: [DatabaseModule],
+  providers: [AppStoreService],
+  exports: [AppStoreService],
 })
 export class StoreModule {}

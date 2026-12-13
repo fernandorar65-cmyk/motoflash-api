@@ -5,7 +5,7 @@ import { hashPassword, verifyPassword } from '../common/crypto/password';
 import { DriverStatus } from '../common/enums/driver-status.enum';
 import { UserRole } from '../common/enums/user-role.enum';
 import { otpCode, prefixedId } from '../common/ids';
-import { MemoryStore } from '../store/memory.store';
+import { AppStoreService } from '../store/app-store.service';
 import { UserRecord } from '../store/types';
 import { LoginDto, OtpRequestDto, OtpVerifyDto, RegisterDto } from './dto/auth.dto';
 
@@ -14,14 +14,12 @@ const ACCESS_EXPIRES_IN = 900;
 @Injectable()
 export class AuthService {
   constructor(
-    private readonly store: MemoryStore,
+    private readonly store: AppStoreService,
     private readonly jwtService: JwtService,
   ) {}
 
-  register(dto: RegisterDto) {
-    const exists = [...this.store.users.values()].find(
-      (user) => user.identifier === dto.identifier,
-    );
+  async register(dto: RegisterDto) {
+    const exists = await this.store.findUserByIdentifier(dto.identifier);
     if (exists) {
       throw new ApiException(
         HttpStatus.CONFLICT,
@@ -43,12 +41,12 @@ export class AuthService {
       driverStatus: dto.role === UserRole.DRIVER ? DriverStatus.OFFLINE : undefined,
       createdAt: new Date(),
     };
-    this.store.users.set(user.id, user);
+    await this.store.saveUser(user);
     return this.issueTokens(user);
   }
 
-  login(dto: LoginDto) {
-    const user = this.findByIdentifier(dto.identifier);
+  async login(dto: LoginDto) {
+    const user = await this.store.findUserByIdentifier(dto.identifier);
     if (!user || !verifyPassword(dto.password, user.passwordHash)) {
       throw new ApiException(
         HttpStatus.UNAUTHORIZED,
@@ -59,45 +57,46 @@ export class AuthService {
     return this.issueTokens(user);
   }
 
-  refresh(refreshToken: string) {
-    const session = this.store.refreshTokens.get(refreshToken);
+  async refresh(refreshToken: string) {
+    const session = await this.store.getRefreshToken(refreshToken);
     if (!session || session.expiresAt < new Date()) {
-      this.store.refreshTokens.delete(refreshToken);
+      await this.store.deleteRefreshToken(refreshToken);
       throw new ApiException(
         HttpStatus.UNAUTHORIZED,
         'UNAUTHENTICATED',
         'Refresh token inválido o expirado',
       );
     }
-    const user = this.store.users.get(session.userId);
+    const user = await this.store.findUserById(session.userId);
     if (!user) {
       throw new ApiException(HttpStatus.UNAUTHORIZED, 'UNAUTHENTICATED', 'Sesión inválida');
     }
-    this.store.refreshTokens.delete(refreshToken);
+    await this.store.deleteRefreshToken(refreshToken);
     return this.issueTokens(user);
   }
 
-  logout(refreshToken?: string) {
+  async logout(refreshToken?: string) {
     if (refreshToken) {
-      this.store.refreshTokens.delete(refreshToken);
+      await this.store.deleteRefreshToken(refreshToken);
     }
     return { ok: true };
   }
 
-  requestOtp(dto: OtpRequestDto) {
+  async requestOtp(dto: OtpRequestDto) {
     const code = otpCode();
-    this.store.otps.set(dto.identifier, {
+    await this.store.saveOtp(
+      dto.identifier,
       code,
-      expiresAt: new Date(Date.now() + 5 * 60 * 1000),
-    });
+      new Date(Date.now() + 5 * 60 * 1000),
+    );
     return {
       sent: true,
       ...(process.env.NODE_ENV === 'production' ? {} : { debugCode: code }),
     };
   }
 
-  verifyOtp(dto: OtpVerifyDto) {
-    const otp = this.store.otps.get(dto.identifier);
+  async verifyOtp(dto: OtpVerifyDto) {
+    const otp = await this.store.getOtp(dto.identifier);
     if (!otp || otp.expiresAt < new Date() || otp.code !== dto.code) {
       throw new ApiException(
         HttpStatus.UNAUTHORIZED,
@@ -105,8 +104,8 @@ export class AuthService {
         'Código OTP inválido o expirado',
       );
     }
-    this.store.otps.delete(dto.identifier);
-    const user = this.findByIdentifier(dto.identifier);
+    await this.store.deleteOtp(dto.identifier);
+    const user = await this.store.findUserByIdentifier(dto.identifier);
     if (!user) {
       throw new ApiException(
         HttpStatus.NOT_FOUND,
@@ -117,11 +116,7 @@ export class AuthService {
     return this.issueTokens(user);
   }
 
-  private findByIdentifier(identifier: string) {
-    return [...this.store.users.values()].find((user) => user.identifier === identifier);
-  }
-
-  private issueTokens(user: UserRecord) {
+  private async issueTokens(user: UserRecord) {
     const accessToken = this.jwtService.sign(
       { sub: user.id, role: user.role, name: user.name, type: 'access' },
       { expiresIn: '15m' },
@@ -130,10 +125,11 @@ export class AuthService {
       { sub: user.id, type: 'refresh' },
       { expiresIn: '7d' },
     );
-    this.store.refreshTokens.set(refreshToken, {
-      userId: user.id,
-      expiresAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-    });
+    await this.store.saveRefreshToken(
+      refreshToken,
+      user.id,
+      new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    );
     return {
       accessToken,
       refreshToken,
